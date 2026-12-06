@@ -3,15 +3,17 @@ import User from '@/models/userModel';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { corsHeaders } from '@/config/cors';
-import { authMiddleware } from '../../middleware';
+import { requireAdmin } from '@/config/auth';
 
 export async function POST(req) {
+    const { error } = await requireAdmin(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
         const { name, email, password } = await req.json();
 
-        if (!name || !email || !password) {
+        if (typeof name !== 'string' || typeof email !== 'string' || typeof password !== 'string' || !name || !email || !password) {
             return new Response(JSON.stringify({ message: 'All fields are required' }), {
                 headers: corsHeaders(origin),
                 status: 400,
@@ -28,12 +30,13 @@ export async function POST(req) {
 
         // Hash password before storing
         const hashedPassword = await bcrypt.hash(password, 10);
-        console.log("Plain Password:", password);
-        console.log("Hashed Password:", hashedPassword);
 
         const newUser = await User.create({ name, email, password: hashedPassword });
 
-        return new Response(JSON.stringify({ message: 'User registered successfully', data: newUser }), {
+        const data = newUser.toObject();
+        delete data.password; // never return the password hash
+
+        return new Response(JSON.stringify({ message: 'User registered successfully', data }), {
             headers: corsHeaders(origin),
             status: 201,
         });
@@ -52,18 +55,15 @@ export async function PUT(req) {
     try {
         const { email, password } = await req.json();
 
-        if (!email || !password) {
+        if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
             return new Response(JSON.stringify({ message: 'Email and password are required' }), {
                 headers: corsHeaders(origin),
                 status: 400,
             });
         }
 
-        console.log(email, password);
-
         // Find user and explicitly select password field
         const user = await User.findOne({ email }).select("+password");
-        console.log(user);
         if (!user) {
             return new Response(JSON.stringify({ message: 'Invalid credentials' }), {
                 headers: corsHeaders(origin),
@@ -71,12 +71,8 @@ export async function PUT(req) {
             });
         }
 
-        console.log("Entered Password:", password);
-        console.log("Stored Hashed Password:", user.password);
-
         // Compare passwords securely
         const isMatch = await bcrypt.compare(password, user.password);
-        console.log("Password Match:", isMatch); // 👈 Log if passwords match
         if (!isMatch) {
             return new Response(JSON.stringify({ message: 'Invalid credentials' }), {
                 headers: corsHeaders(origin),
@@ -101,25 +97,24 @@ export async function PUT(req) {
 }
 
 export async function GET(req) {
-    await connectDB();
+    const { error, user } = await requireAdmin(req);
+    if (error) return error;
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
-    const authCheck = await authMiddleware(req);
-    if (authCheck) return authCheck;
 
-    return new Response(JSON.stringify({ _id: req.user._id, name: req.user.name, email: req.user.email }), {
+    return new Response(JSON.stringify({ _id: user._id, name: user.name, email: user.email, role: user.role }), {
         headers: corsHeaders(origin),
         status: 200,
     });
 }
 
 export async function DELETE(req) {
+    const { error, user } = await requireAdmin(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
-    const authCheck = await authMiddleware(req);
-    if (authCheck) return authCheck;
 
     try {
-        await User.findByIdAndDelete(req.user._id);
+        await User.findByIdAndDelete(user._id);
         return new Response(JSON.stringify({ message: 'User deleted successfully.' }), {
             headers: corsHeaders(origin),
             status: 200,

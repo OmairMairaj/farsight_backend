@@ -2,9 +2,14 @@ import connectDB from '@/config/db';
 import Product from '@/models/productModel';
 import Stock from '@/models/stockModel';
 import { corsHeaders } from '@/config/cors';
+import { isAllowedAssetUrl, badAssetResponse } from '@/config/cloudinaryAssets';
+import { requireAdminCompany } from '@/config/auth';
+import { companyFilter } from '@/config/companies';
 import mongoose from 'mongoose';
 
 export async function GET(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
@@ -20,7 +25,7 @@ export async function GET(req) {
         }
 
         // ✅ Fetch stocks related to the product ID
-        const stocks = await Stock.find({ product_id: productId }).sort({ date: -1 });
+        const stocks = await Stock.find({ product_id: productId, ...companyFilter(company) }).sort({ date: -1 });
 
         return new Response(JSON.stringify(stocks), {
             headers: corsHeaders(origin),
@@ -37,6 +42,8 @@ export async function GET(req) {
 }
 
 export async function POST(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     const session = await mongoose.startSession(); // ✅ Start a transaction
@@ -66,7 +73,7 @@ export async function POST(req) {
             });
         }
 
-        const product = await Product.findById(body.product_id).session(session);
+        const product = await Product.findOne({ _id: body.product_id, ...companyFilter(company) }).session(session);
         if (!product) {
             await session.abortTransaction();
             session.endSession();
@@ -88,6 +95,12 @@ export async function POST(req) {
         // ✅ Ensure attachments are a **flat array of strings**
         const attachments = body.attachments?.flat() || [];
 
+        if (!attachments.every((u) => typeof u === 'string' && u !== '' && isAllowedAssetUrl(u, company))) {
+            await session.abortTransaction();
+            session.endSession();
+            return badAssetResponse(origin);
+        }
+
         console.log("🖼️ Attachments Before Save:", attachments); // ✅ Debug Attachments
 
         const newStock = new Stock({
@@ -97,6 +110,7 @@ export async function POST(req) {
             unit_cost: body.unit_cost,
             description: body.description || '',
             attachments, // ✅ Save uploaded image URLs properly
+            company, // ✅ Same company as the (verified) product
         });
 
         await newStock.save({ session });

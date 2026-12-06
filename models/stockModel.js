@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { COMPANIES } from '../config/companies.js';
 
 const StockSchema = new mongoose.Schema({
     product_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true }, // Reference to Product
@@ -7,6 +8,7 @@ const StockSchema = new mongoose.Schema({
     unit_cost: { type: Number, required: true },
     date: { type: Date, required: true, default: Date.now },
     description: { type: String },
+    company: { type: String, enum: COMPANIES },
     attachments: { type: [String], default: [] } // ✅ Stores Cloudinary receipt image URLs
 });
 

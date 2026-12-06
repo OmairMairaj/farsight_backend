@@ -1,19 +1,23 @@
 import connectDB from '@/config/db';
 import { Category } from '@/models/index';
 import { corsHeaders } from '@/config/cors';
+import { requireAdminCompany } from '@/config/auth';
+import { companyFilter } from '@/config/companies';
 
 export async function PATCH(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
 
     try {
         // ✅ Find all categories and convert `order` fields to Number
-        const categories = await Category.find({});
+        const categories = await Category.find(companyFilter(company));
         let updatedCount = 0;
 
         for (const category of categories) {
             if (typeof category.order !== "number") {
-                await Category.updateOne({ _id: category._id }, { $set: { order: Number(category.order) } });
+                await Category.updateOne({ _id: category._id, ...companyFilter(company) }, { $set: { order: Number(category.order) } });
                 updatedCount++;
             }
         }

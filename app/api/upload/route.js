@@ -1,7 +1,11 @@
 import cloudinary from '@/config/cloudinary';
 import { corsHeaders } from '@/config/cors';
+import { requireAdminCompany } from '@/config/auth';
+import { cloudinaryFolder } from '@/config/companies';
 
 export async function POST(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
         const formData = await req.formData();
@@ -21,7 +25,7 @@ export async function POST(req) {
 
         // Upload to Cloudinary
         const uploadRes = await cloudinary.uploader.upload(dataUri, {
-            folder: 'categories',
+            folder: cloudinaryFolder(company, 'categories'),
             resource_type: 'image',
         });
 

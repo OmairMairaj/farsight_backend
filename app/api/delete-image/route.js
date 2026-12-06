@@ -1,23 +1,67 @@
 import cloudinary from '@/config/cloudinary';
+import connectDB from '@/config/db';
 import { corsHeaders } from '@/config/cors';
+import { isAssetInUse } from '@/config/cloudinaryAssets';
+import { requireAdminCompany } from '@/config/auth';
+import { cloudinaryFolder } from '@/config/companies';
+import { isProtectedPublicId, normalizePublicId, companyOwnsPublicId } from '@/config/assetRules';
 
 export async function DELETE(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
         const { searchParams } = new URL(req.url);
-        const publicId = searchParams.get('public_id');
+        const rawPublicId = searchParams.get('public_id');
 
-        if (!publicId) {
+        if (!rawPublicId) {
             return new Response(JSON.stringify({ message: 'Missing public_id' }), {
                 status: 400,
                 headers: corsHeaders(origin), // ✅ Ensure CORS headers are included
             });
         }
 
-        // ✅ Delete the image from Cloudinary
-        const result = await cloudinary.uploader.destroy(`categories/${publicId}`);
+        // ✅ Reject traversal / encoded tricks before building the full public id
+        const publicId = normalizePublicId(rawPublicId);
+        if (!publicId) {
+            return new Response(JSON.stringify({ message: 'Invalid public_id' }), {
+                status: 400,
+                headers: corsHeaders(origin),
+            });
+        }
 
-        if (result.result !== 'ok') {
+        const fullPublicId = `${cloudinaryFolder(company, 'categories')}/${publicId}`;
+
+        // ✅ Never delete shared assets (e.g. the placeholder image)
+        if (isProtectedPublicId(fullPublicId)) {
+            return new Response(JSON.stringify({ message: 'Image is protected and was not deleted' }), {
+                status: 200,
+                headers: corsHeaders(origin),
+            });
+        }
+
+        if (!companyOwnsPublicId(company, fullPublicId)) {
+            return new Response(JSON.stringify({ message: 'public_id does not belong to this company' }), {
+                status: 403,
+                headers: corsHeaders(origin),
+            });
+        }
+
+        // ✅ Only unsaved uploads are deleted here. A picture a saved record still uses is
+        // kept: the server removes it itself once the record no longer points at it.
+        await connectDB();
+        if (await isAssetInUse(fullPublicId, 'image')) {
+            return new Response(JSON.stringify({ message: 'Image is still used by a saved record and was kept', kept: true }), {
+                status: 200,
+                headers: corsHeaders(origin),
+            });
+        }
+
+        // ✅ Delete the image from Cloudinary ('not found' = already gone, which is fine)
+        const result = await cloudinary.uploader.destroy(fullPublicId);
+
+        if (result.result === 'not found') console.warn(`Cloudinary asset ${fullPublicId} was not found; nothing deleted`);
+        if (result.result !== 'ok' && result.result !== 'not found') {
             return new Response(JSON.stringify({ message: 'Failed to delete image from Cloudinary' }), {
                 status: 500,
                 headers: corsHeaders(origin),

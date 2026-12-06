@@ -1,7 +1,12 @@
 import cloudinary from '@/config/cloudinary';
 import { corsHeaders } from '@/config/cors';
+import { requireAdminCompany } from '@/config/auth';
+import { cloudinaryFolder } from '@/config/companies';
+import { buildAttachmentPublicId, sanitizeFormat, isAllowedAttachmentName, ATTACHMENT_EXTENSIONS } from '@/config/assetRules';
 
 export async function POST(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
         const contentType = req.headers.get('content-type') || '';
@@ -18,6 +23,18 @@ export async function POST(req) {
 
         if (!files || files.length === 0) {
             return new Response(JSON.stringify({ message: 'No files uploaded' }), {
+                status: 400,
+                headers: corsHeaders(origin),
+            });
+        }
+
+        // ✅ Reject the whole request before uploading anything if any file type is not supported
+        // (the picker filters these, but the API must not rely on it: unsupported types could not be deleted later)
+        const rejected = files.filter((file) => typeof file === 'string' || !isAllowedAttachmentName(file.name));
+        if (rejected.length > 0) {
+            return new Response(JSON.stringify({
+                message: `Unsupported file type. Allowed: ${ATTACHMENT_EXTENSIONS.join(', ')}`,
+            }), {
                 status: 400,
                 headers: corsHeaders(origin),
             });
@@ -45,15 +62,15 @@ export async function POST(req) {
             console.log(`Uploading ${file.name} as ${resourceType}`);
 
             const uploadPromise = new Promise((resolve, reject) => {
-                // ✅ Extract filename without extension
-                let fileNameWithoutExt = file.name.replace(/\.[^/.]+$/, ""); // Removes file extension
-                let fileExtension = file.name.split('.').pop(); // Extracts extension
+                // ✅ Sanitised base name + random suffix (no overwrite collisions); folder is chosen server-side only
+                let fileNameWithoutExt = buildAttachmentPublicId(file.name);
+                let fileExtension = sanitizeFormat(file.name); // Extracts extension
 
                 console.log(`Uploading ${file.name} as ${resourceType}`);
 
                 const uploadStream = cloudinary.uploader.upload_stream(
                     {
-                        folder: 'stock_attachments',
+                        folder: cloudinaryFolder(company, 'stock_attachments'),
                         resource_type: resourceType,
                         format: fileExtension,
                         public_id: fileNameWithoutExt, // Keep file name clean

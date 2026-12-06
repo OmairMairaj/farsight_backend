@@ -1,9 +1,15 @@
 import connectDB from '@/config/db';
 import Product from '@/models/productModel';
+import Category from '@/models/categoryModel';
 import Stock from '@/models/stockModel';
 import { corsHeaders } from '@/config/cors';
+import { requireAdminCompany } from '@/config/auth';
+import { companyFilter } from '@/config/companies';
+import { deleteCloudinaryAssetByUrl, deleteCloudinaryAssetsByUrl, isAllowedAssetUrl, badAssetResponse } from '@/config/cloudinaryAssets';
 
 export async function GET(req, { params }) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
 
@@ -19,9 +25,10 @@ export async function GET(req, { params }) {
             });
         }
 
-        const product = await Product.findById(productId).populate({
+        const product = await Product.findOne({ _id: productId, ...companyFilter(company) }).populate({
             path: 'category_id',
             model: 'Category', // ✅ Explicitly reference Category model
+            match: companyFilter(company),
             select: 'category_name', // ✅ Fetch only needed fields
         });
 
@@ -47,6 +54,8 @@ export async function GET(req, { params }) {
 }
 
 export async function PUT(req, { params }) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
@@ -62,9 +71,39 @@ export async function PUT(req, { params }) {
             });
         }
 
-        const updatedProduct = await Product.findByIdAndUpdate(
-            productId,
-            { $set: body }, // ✅ Update all fields provided in the body
+        const existingProduct = await Product.findOne({ _id: productId, ...companyFilter(company) });
+        if (!existingProduct) {
+            return new Response(JSON.stringify({ message: 'Product not found' }), {
+                headers: corsHeaders(origin),
+                status: 404,
+            });
+        }
+
+        // ✅ Allow-list: ownership (company, _id), quantity (stock routes) and order (reorder endpoints) are never client-settable
+        const ALLOWED_FIELDS = ['model', 'image_path', 'type', 'deflection', 'supplier', 'unit_cost', 'comments', 'category_id'];
+        const update = {};
+        for (const field of ALLOWED_FIELDS) {
+            if (body && Object.prototype.hasOwnProperty.call(body, field)) update[field] = body[field];
+        }
+
+        if (update.image_path !== undefined && !isAllowedAssetUrl(update.image_path, company, [existingProduct.image_path])) {
+            return badAssetResponse(origin);
+        }
+
+        // ✅ A product can only be moved into a category of the same company
+        if (update.category_id) {
+            const targetCategory = await Category.findOne({ _id: update.category_id, ...companyFilter(company) });
+            if (!targetCategory) {
+                return new Response(JSON.stringify({ message: 'Category not found' }), {
+                    headers: corsHeaders(origin),
+                    status: 404,
+                });
+            }
+        }
+
+        const updatedProduct = await Product.findOneAndUpdate(
+            { _id: productId, ...companyFilter(company) },
+            { $set: update }, // ✅ Only allow-listed fields
             { new: true } // ✅ Return updated product
         );
 
@@ -73,6 +112,12 @@ export async function PUT(req, { params }) {
                 headers: corsHeaders(origin),
                 status: 404,
             });
+        }
+
+        // ✅ Only now that the new picture is saved: remove the old one (kept if anything else still uses it)
+        const previousImage = existingProduct.image_path;
+        if (previousImage && previousImage !== updatedProduct.image_path) {
+            await deleteCloudinaryAssetByUrl(previousImage, company);
         }
 
         return new Response(JSON.stringify({ message: 'Product updated successfully', product: updatedProduct }), {
@@ -91,10 +136,12 @@ export async function PUT(req, { params }) {
 
 // ✅ Delete Product by ID API (Ensures all related stock data is deleted)
 export async function DELETE(req, context) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
-        const { id: productId } = context.params; // ✅ Extract product ID properly
+        const { id: productId } = await context.params; // ✅ Extract product ID properly
         console.log("🗑️ Deleting Product with ID:", productId); // ✅ Debugging
 
         // ✅ Validate that the product ID exists
@@ -106,7 +153,7 @@ export async function DELETE(req, context) {
         }
 
         // ✅ Find the product to ensure it exists
-        const product = await Product.findById(productId);
+        const product = await Product.findOne({ _id: productId, ...companyFilter(company) });
         if (!product) {
             console.log("❌ Product not found.");
             return new Response(JSON.stringify({ message: 'Product not found' }), {
@@ -117,90 +164,16 @@ export async function DELETE(req, context) {
 
         console.log("📦 Product Found:", product);
 
-        // ✅ Step 1: Delete Product Image from Cloudinary (if exists)
-        if (product.image_path) {
-            const imageUrlParts = product.image_path.split('/');
-            const filenameWithExt = imageUrlParts.pop(); // Extract filename with extension
-            const filename = filenameWithExt.split('.')[0]; // Remove file extension
-            const publicId = `${filename}`;
+        // ✅ Step 1: Note the picture and stock attachments (files are removed after the records)
+        const relatedStocks = await Stock.find({ product_id: productId, ...companyFilter(company) });
+        const filesToRemove = [product.image_path, ...relatedStocks.flatMap(stock => stock.attachments || [])];
 
-            console.log("🗑️ Deleting Product Image from Cloudinary:", publicId);
-
-            console.log("DELETE PRODUCT IMAGE API URL:", `${process.env.NEXT_PUBLIC_API_BASE_URL}/api/delete-image?public_id=${publicId}`);
-
-            try {
-                const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/api/delete-image?public_id=${publicId}`, {
-                    method: 'DELETE',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    }
-                });
-
-                const data = await response.json();
-                if (response.status !== 200) {
-                    console.error(`❌ Failed to delete product image: ${publicId}`, data.message);
-                } else {
-                    console.log(`✅ Successfully deleted product image: ${publicId}`);
-                }
-            } catch (error) {
-                console.error(`🚨 Error deleting product image: ${publicId}`, error);
-            }
-        }
-
-        // ✅ Step 2: Find all related stock entries
-        const relatedStocks = await Stock.find({ product_id: productId });
-
-        if (relatedStocks.length > 0) {
-            console.log(`🔄 Found ${relatedStocks.length} stock entries. Deleting images first...`);
-
-            // ✅ Extract Cloudinary public IDs
-            const publicIds = relatedStocks.flatMap(stock => stock.attachments.map(url => {
-                const parts = url.split('/');
-                const filenameWithExt = parts.pop(); // Get filename with extension
-                const lastDotIndex = filenameWithExt.lastIndexOf(".");
-                // const filename = filenameWithExt.split('.')[-1]; // Remove extension
-                const filename = lastDotIndex !== -1 ? filenameWithExt.slice(0, lastDotIndex) : filenameWithExt;
-                const isPDForDocx = filenameWithExt.endsWith('.pdf') || filenameWithExt.endsWith('.docx') || filenameWithExt.endsWith('.doc');
-
-                // ✅ For images, remove extensions in public_id
-                // ✅ For PDFs/DOCs, keep the extension
-                return isPDForDocx
-                    ? `${parts.pop()}/${filenameWithExt}` // PDFs & DOCX keep the extension
-                    : `${parts.pop()}/${filename}`;
-            }));
-
-            console.log("🗑️ Cloudinary Public IDs to Delete:", publicIds);
-
-            // ✅ Call Cloudinary delete API for each image using fetch
-            await Promise.all(publicIds.map(async (publicId) => {
-                try {
-                    const response = await fetch(`${process.env.NEXT_PUBLIC_API_BASE_URL}/api/delete-attachment?public_id=${publicId}`, {
-                        method: 'DELETE',
-                        headers: {
-                            'Content-Type': 'application/json'
-                        }
-                    });
-
-                    const data = await response.json();
-                    if (response.status !== 200) {
-                        console.error(`❌ Failed to delete Cloudinary image: ${publicId}`, data.message);
-                    } else {
-                        console.log(`✅ Successfully deleted Cloudinary image: ${publicId}`);
-                    }
-                } catch (error) {
-                    console.error(`🚨 Error deleting Cloudinary image: ${publicId}`, error);
-                }
-            }));
-
-            console.log("✅ Cloudinary images deleted successfully.");
-        }
-
-        // ✅ Delete all related stock entries
-        const deletedStock = await Stock.deleteMany({ product_id: productId });
+        // ✅ Step 2: Delete all related stock entries
+        const deletedStock = await Stock.deleteMany({ product_id: productId, ...companyFilter(company) });
         console.log(`🗑️ Deleted ${deletedStock.deletedCount} stock entries`);
 
         // ✅ Ensure all related stock records were deleted before deleting the product
-        const deletedProduct = await Product.findByIdAndDelete(productId);
+        const deletedProduct = await Product.findOneAndDelete({ _id: productId, ...companyFilter(company) });
         if (!deletedProduct) {
             console.log("❌ Failed to delete product.");
             return new Response(JSON.stringify({ message: 'Error deleting product' }), {
@@ -210,6 +183,9 @@ export async function DELETE(req, context) {
         }
 
         console.log("✅ Product Deleted Successfully!");
+
+        // ✅ Step 3: Remove the files no record uses any more (best effort, never throws)
+        await deleteCloudinaryAssetsByUrl(filesToRemove, company);
 
         return new Response(JSON.stringify({
             message: 'Product and related stock entries deleted successfully',

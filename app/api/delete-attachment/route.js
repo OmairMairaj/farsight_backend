@@ -1,24 +1,52 @@
 import cloudinary from '@/config/cloudinary';
+import connectDB from '@/config/db';
 import { corsHeaders } from '@/config/cors';
+import { isAssetInUse } from '@/config/cloudinaryAssets';
+import { requireAdminCompany } from '@/config/auth';
+import { isProtectedPublicId, normalizePublicId, scopePublicId, companyOwnsPublicId } from '@/config/assetRules';
 
 export async function DELETE(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
         const { searchParams } = new URL(req.url);
-        let publicId = searchParams.get('public_id');
+        const rawPublicId = searchParams.get('public_id');
 
-        console.log("🗑️ Received Public ID (Raw):", publicId);
-
-        if (!publicId) {
+        if (!rawPublicId) {
             return new Response(JSON.stringify({ message: 'Missing public_id' }), {
                 status: 400,
                 headers: corsHeaders(origin),
             });
         }
 
-        // ✅ Decode URL to handle spaces & special characters properly
-        publicId = decodeURIComponent(publicId);
+        // ✅ Decode (handles spaces & special characters) and reject traversal / encoded tricks
+        const normalized = normalizePublicId(rawPublicId);
+        if (!normalized) {
+            return new Response(JSON.stringify({ message: 'Invalid public_id' }), {
+                status: 400,
+                headers: corsHeaders(origin),
+            });
+        }
+
+        // ✅ Non-default companies live under `<company>/`; add the prefix if the client omitted it
+        const publicId = scopePublicId(company, normalized);
         console.log("🗑️ Normalized Public ID for Deletion:", publicId);
+
+        if (isProtectedPublicId(publicId)) {
+            return new Response(JSON.stringify({ message: 'File is protected and was not deleted' }), {
+                status: 200,
+                headers: corsHeaders(origin),
+            });
+        }
+
+        // ✅ Keep each company inside its own Cloudinary folders
+        if (!companyOwnsPublicId(company, publicId)) {
+            return new Response(JSON.stringify({ message: 'public_id does not belong to this company' }), {
+                status: 403,
+                headers: corsHeaders(origin),
+            });
+        }
 
         // ✅ Determine resource type based on file extension
         let resourceType = "image"; // Default to image
@@ -28,12 +56,23 @@ export async function DELETE(req) {
 
         console.log(`🔍 Deleting as resource_type: ${resourceType}`);
 
-        // ✅ Delete the file from Cloudinary
+        // ✅ Only unsaved uploads are deleted here. A file a saved stock entry still uses is
+        // kept: the server removes it itself once no entry points at it any more.
+        await connectDB();
+        if (await isAssetInUse(publicId, resourceType)) {
+            return new Response(JSON.stringify({ message: 'File is still used by a saved record and was kept', kept: true }), {
+                status: 200,
+                headers: corsHeaders(origin),
+            });
+        }
+
+        // ✅ Delete the file from Cloudinary ('not found' = already gone, which is fine)
         const result = await cloudinary.uploader.destroy(publicId, { resource_type: resourceType });
 
         console.log("✅ Delete Result:", result);
 
-        if (result.result !== 'ok') {
+        if (result.result === 'not found') console.warn(`Cloudinary asset ${publicId} (${resourceType}) was not found; nothing deleted`);
+        if (result.result !== 'ok' && result.result !== 'not found') {
             return new Response(JSON.stringify({ message: 'Failed to delete file from Cloudinary' }), {
                 status: 500,
                 headers: corsHeaders(origin),

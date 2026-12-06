@@ -10,6 +10,7 @@ const connectDB = async () => {
         await mongoose.connect(process.env.MONGODB_URI, {
             useNewUrlParser: true,
             useUnifiedTopology: true,
+            autoIndex: false, // never build indexes implicitly on production
         });
 
         console.log("MongoDB Connected Successfully ✅");

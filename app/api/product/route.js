@@ -1,9 +1,14 @@
 import connectDB from '@/config/db';
 import { Category, Product } from '@/models/index';
 import { corsHeaders } from '@/config/cors'; // ✅ Ensure CORS is handled
+import { isAllowedAssetUrl, badAssetResponse } from '@/config/cloudinaryAssets';
+import { requireAdminCompany } from '@/config/auth';
+import { companyFilter } from '@/config/companies';
 
 // ✅ Handle GET - Fetch products (with optional category filter)
 export async function GET(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
@@ -15,10 +20,10 @@ export async function GET(req) {
 
         if (categoryId) {
             // ✅ If categoryId is provided, fetch products of that category
-            products = await Product.find({ category_id: categoryId }).sort({ order: 1 });
+            products = await Product.find({ category_id: categoryId, ...companyFilter(company) }).sort({ order: 1 });
         } else {
             // ✅ If no categoryId, fetch all products
-            products = await Product.find({});
+            products = await Product.find(companyFilter(company));
         }
 
         return new Response(JSON.stringify(products), {
@@ -35,6 +40,8 @@ export async function GET(req) {
 }
 
 export async function POST(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
@@ -57,8 +64,19 @@ export async function POST(req) {
             });
         }
 
+        if (!isAllowedAssetUrl(body.image_path, company)) return badAssetResponse(origin);
+
+        // ✅ The category must belong to the request's company
+        const category = await Category.findOne({ _id: body.category_id, ...companyFilter(company) });
+        if (!category) {
+            return new Response(JSON.stringify({ message: 'Category not found' }), {
+                headers: corsHeaders(origin),
+                status: 404,
+            });
+        }
+
         // ✅ Get the last product order in the category
-        const lastProduct = await Product.findOne({ category_id: body.category_id }).sort({ order: -1 });
+        const lastProduct = await Product.findOne({ category_id: body.category_id, ...companyFilter(company) }).sort({ order: -1 });
         const newOrder = lastProduct ? lastProduct.order + 1 : 1;
 
         // ✅ Construct new product
@@ -73,14 +91,15 @@ export async function POST(req) {
             comments: body.comments || '',
             category_id: body.category_id, // Reference to Category
             order: newOrder,
+            company,
         });
 
         // ✅ Save product to database
         const savedProduct = await newProduct.save();
 
         // ✅ Update category to add new product's ID
-        const updatedCategory = await Category.findByIdAndUpdate(
-            body.category_id,
+        const updatedCategory = await Category.findOneAndUpdate(
+            { _id: body.category_id, ...companyFilter(company) },
             { $push: { products: savedProduct._id } }, // Add product ID to category
             { new: true }
         );
@@ -110,6 +129,8 @@ export async function POST(req) {
 }
 
 export async function PUT(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
 
@@ -128,7 +149,7 @@ export async function PUT(req) {
             .filter(product => product._id && typeof product.order === "number")
             .map((product, index) => ({
                 updateOne: {
-                    filter: { _id: product._id },
+                    filter: { _id: product._id, ...companyFilter(company) },
                     update: { $set: { order: index + 1 } } // Ensure unique order values
                 }
             }));

@@ -1,13 +1,17 @@
 import connectDB from '@/config/db';
 import Product from '@/models/productModel';
 import { corsHeaders } from '@/config/cors';
+import { requireAdminCompany } from '@/config/auth';
+import { companyFilter } from '@/config/companies';
 
 export async function DELETE(req) {
+    const { error, company } = await requireAdminCompany(req);
+    if (error) return error;
     await connectDB();
     const origin = req.headers.get("origin") || req.headers.get("referer") || "";
     try {
         // ✅ Find all products
-        const products = await Product.find({});
+        const products = await Product.find(companyFilter(company));
 
         if (products.length === 0) {
             return new Response(JSON.stringify({ message: 'No products found.' }), {

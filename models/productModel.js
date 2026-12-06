@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { COMPANIES } from '../config/companies.js';
 
 const ProductSchema = new mongoose.Schema({
     model: { type: String, required: true },
@@ -9,6 +10,7 @@ const ProductSchema = new mongoose.Schema({
     supplier: { type: String, default: '' },
     unit_cost: { type: Number, default: 0 },
     comments: { type: String, default: '' },
+    company: { type: String, enum: COMPANIES },
     category_id: { type: mongoose.Schema.Types.ObjectId, ref: 'Category' },
     order: { type: Number, required: true },
 });
